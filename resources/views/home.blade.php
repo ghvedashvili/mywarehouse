@@ -128,6 +128,18 @@
         $bestDay     = compact('bd','bdTotal','bdChanges','bdReturned','bdExchanged','bdDeleted','bdNet','bdLabel');
     }
 
+    // ── დაგვიანებული დაბრუნება/გაცვლა (დროებით "დღეს" ქარდის ნაცვლად) ──
+    $showRecordCard = false;
+    $showTodayCard  = true;
+    $overdueReturnRows = Product_Order::withoutGlobalScope('active')
+        ->where('order_type', 'purchase')
+        ->whereNotNull('original_sale_id')
+        ->where('status_id', 2)
+        ->get(['id', 'original_sale_id', 'status_id']);
+    $overdueDaysMap     = \App\Services\ReturnOverdueService::computeOverdueDaysMap($overdueReturnRows);
+    $overdueTotal       = count($overdueDaysMap);
+    $overdueAddedToday  = count(array_filter($overdueDaysMap, fn($d) => $d === \App\Services\ReturnOverdueService::OVERDUE_DAYS));
+
     // დღევანდელი სტატისტიკა
     $tdTotal     = Product_Order::withoutGlobalScope('active')->where('order_type','sale')->whereDate('created_at',today())->count();
     $tdChanges   = Product_Order::where('order_type','change')->whereDate('created_at',today())->count();
@@ -663,6 +675,11 @@
     box-shadow:0 4px 18px rgba(59,130,246,.3);
     animation-delay:.1s;
 }
+.rd-card-overdue {
+    background:linear-gradient(135deg,#dc2626 0%,#991b1b 100%);
+    box-shadow:0 4px 18px rgba(220,38,38,.35);
+    animation-delay:.1s;
+}
 
 .rd-card-label {
     font-size:13px; font-weight:700; text-transform:uppercase;
@@ -752,21 +769,7 @@
         {{-- ── ორი ქარდი გვერდიგვერდ ── --}}
         <div class="rd-grid">
 
-            {{-- რეკორდი --}}
-            <div class="rd-card rd-card-record">
-                <div class="rd-card-label">🏆 რეკორდი</div>
-                <div class="rd-card-date">{{ $bdLabel }}</div>
-                <div class="rd-card-num rd-count" data-target="{{ $bdNet }}">0</div>
-                <div class="rd-card-unit">ორდერი</div>
-                <div class="rd-card-formula">
-                    <strong>სულ {{ $bdTotal }}</strong>
-                    @if($bdReturned > 0) &nbsp;· −{{ $bdReturned }} დაბრ.@endif
-                    @if($bdExchanged > 0) &nbsp;· −{{ $bdExchanged }} გაცვლ.@endif
-                    @if($bdDeleted > 0) &nbsp;· −{{ $bdDeleted }} წაშლ.@endif
-                    @if($bdChanges > 0) &nbsp;· +{{ $bdChanges }} ch @endif
-                </div>
-            </div>
-
+            @if($showTodayCard)
             {{-- დღეს --}}
             <div class="rd-card rd-card-today">
                 <div class="rd-card-label">📅 დღეს</div>
@@ -781,6 +784,54 @@
                     @if($tdChanges > 0) &nbsp;· +{{ $tdChanges }} ch @endif
                 </div>
             </div>
+            @else
+            {{-- დაგვიანებული დაბრუნება/გაცვლა --}}
+            <div class="rd-card rd-card-overdue">
+                <div class="rd-card-label">⏰ დაგვიანებული</div>
+                <div class="rd-card-date">დაბრუნება / გაცვლა</div>
+                <div class="rd-card-num rd-count" data-target="{{ $overdueTotal }}">0</div>
+                <div class="rd-card-unit">ორდერი</div>
+                <div class="rd-card-formula">
+                    @if($overdueAddedToday > 0)
+                        <strong>+{{ $overdueAddedToday }}</strong>&nbsp;დღეს დაემატა
+                    @else
+                        დღეს არაფერი დამატებული
+                    @endif
+                </div>
+            </div>
+            @endif
+
+            @if($showRecordCard)
+            {{-- რეკორდი --}}
+            <div class="rd-card rd-card-record">
+                <div class="rd-card-label">🏆 რეკორდი</div>
+                <div class="rd-card-date">{{ $bdLabel }}</div>
+                <div class="rd-card-num rd-count" data-target="{{ $bdNet }}">0</div>
+                <div class="rd-card-unit">ორდერი</div>
+                <div class="rd-card-formula">
+                    <strong>სულ {{ $bdTotal }}</strong>
+                    @if($bdReturned > 0) &nbsp;· −{{ $bdReturned }} დაბრ.@endif
+                    @if($bdExchanged > 0) &nbsp;· −{{ $bdExchanged }} გაცვლ.@endif
+                    @if($bdDeleted > 0) &nbsp;· −{{ $bdDeleted }} წაშლ.@endif
+                    @if($bdChanges > 0) &nbsp;· +{{ $bdChanges }} ch @endif
+                </div>
+            </div>
+            @else
+            {{-- დაგვიანებული დაბრუნება/გაცვლა --}}
+            <div class="rd-card rd-card-overdue">
+                <div class="rd-card-label">⏰ დაგვიანებული</div>
+                <div class="rd-card-date">დაბრუნება / გაცვლა</div>
+                <div class="rd-card-num rd-count" data-target="{{ $overdueTotal }}">0</div>
+                <div class="rd-card-unit">ორდერი</div>
+                <div class="rd-card-formula">
+                    @if($overdueAddedToday > 0)
+                        <strong>+{{ $overdueAddedToday }}</strong>&nbsp;დღეს დაემატა
+                    @else
+                        დღეს არაფერი დამატებული
+                    @endif
+                </div>
+            </div>
+            @endif
 
         </div>
 

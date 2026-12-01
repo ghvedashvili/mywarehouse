@@ -12,6 +12,7 @@ use App\Models\FinanceEntry;
 use App\Models\WarehouseLog;
 use App\Services\FifoService;
 use App\Services\PurchaseService;
+use App\Services\ReturnOverdueService;
 use App\Services\WarehouseLogService;
 use Illuminate\Http\Request;
 use Yajra\DataTables\DataTables;
@@ -168,102 +169,11 @@ class PurchaseOrderController extends Controller
             $rows = $rows->sortByDesc('created_at')->values();
         }
 
-        // ─── "აგვიანებული" დაბრუნება/გაცვლა: 7+ დღე სამი sale/change ───
-        // ორდერი კურიერთან (status_id=4) ან დაბრუნებული (status_id=5)
-        // სტატუსშია. გაცვლისას ორიგინალი sale თავადვე "გაცვლილია" (status_id=6)
-        // — ის, რაც ფაქტობრივად კურიერთანაა, არის ამ sale-ზე აღმოცენებული
-        // ახალი 'change' ორდერი (original_sale_id = ორიგინალი sale-ს id).
-        // ეს ჯაჭვი შეიძლება რამდენჯერმე გაგრძელდეს (გაცვლილი კვლავ გაცვლილა),
-        // ამიტომ ვსდევთ 'change' ჯაჭვს ბოლო (არა-6) სტატუსის ორდერამდე.
+        // ─── "აგვიანებული" დაბრუნება/გაცვლა — იგივე ლოგიკა, რასაც
+        // მთავარი გვერდის ქარდიც იყენებს (ReturnOverdueService) ───
         $overdueDaysMap = [];
         if ($type === 'returns') {
-            $saleIds = $rows->pluck('original_sale_id')->filter()->unique()->values()->all();
-
-            $sales = Product_Order::withoutGlobalScope('active')
-                ->whereIn('id', $saleIds)
-                ->get(['id', 'status_id'])
-                ->keyBy('id');
-
-            // ჯაჭვის ყველა დონის ამოხსნა: 'change' ორდერები, რომელთა
-            // original_sale_id მიუთითებს sale-ზე ან წინა დონის 'change'-ზე.
-            $changeBySourceId = []; // source_id (sale.id ან change.id) => change-ის Product_Order
-            $frontier         = $saleIds;
-            while (!empty($frontier)) {
-                $found = Product_Order::withoutGlobalScope('active')
-                    ->where('order_type', 'change')
-                    ->whereIn('original_sale_id', $frontier)
-                    ->get(['id', 'original_sale_id', 'status_id']);
-
-                if ($found->isEmpty()) {
-                    break;
-                }
-
-                $frontier = [];
-                foreach ($found as $change) {
-                    $changeBySourceId[$change->original_sale_id] = $change;
-                    if ($change->status_id == 6) {
-                        $frontier[] = $change->id; // "გაცვლილი" — შემოწმდეს შემდეგი დონეც
-                    }
-                }
-            }
-
-            $resolveTerminal = function ($saleId) use ($sales, $changeBySourceId) {
-                $currentId  = $saleId;
-                $lastChange = null;
-
-                while (isset($changeBySourceId[$currentId])) {
-                    $change     = $changeBySourceId[$currentId];
-                    $lastChange = $change;
-                    if ($change->status_id != 6) {
-                        return $change;
-                    }
-                    $currentId = $change->id;
-                }
-
-                return $lastChange ?? $sales->get($saleId);
-            };
-
-            $terminalByRowId = [];
-            $terminalIds     = [];
-            foreach ($rows as $row) {
-                if (!$row->original_sale_id) {
-                    continue;
-                }
-                $terminal = $resolveTerminal($row->original_sale_id);
-                if ($terminal) {
-                    $terminalByRowId[$row->id] = $terminal;
-                    $terminalIds[] = $terminal->id;
-                }
-            }
-
-            $latestChangeAt = []; // "{order_id}_{status_id_to}" => Carbon
-            StatusChangeLog::whereIn('order_id', array_unique($terminalIds))
-                ->whereIn('status_id_to', [4, 5])
-                ->orderByDesc('changed_at')
-                ->get(['order_id', 'status_id_to', 'changed_at'])
-                ->each(function ($log) use (&$latestChangeAt) {
-                    $key = $log->order_id . '_' . $log->status_id_to;
-                    if (!isset($latestChangeAt[$key])) {
-                        $latestChangeAt[$key] = $log->changed_at; // პირველი = უახლესი (orderByDesc)
-                    }
-                });
-
-            foreach ($rows as $row) {
-                $terminal = $terminalByRowId[$row->id] ?? null;
-                if (!$terminal || !in_array($terminal->status_id, [4, 5])) {
-                    continue;
-                }
-
-                $changedAt = $latestChangeAt[$terminal->id . '_' . $terminal->status_id] ?? null;
-                if (!$changedAt) {
-                    continue;
-                }
-
-                $days = (int) $changedAt->diffInDays(now());
-                if ($days >= 7) {
-                    $overdueDaysMap[$row->id] = $days;
-                }
-            }
+            $overdueDaysMap = ReturnOverdueService::computeOverdueDaysMap($rows);
 
             // აგვიანებულები — ყველაზე ზევით (stable sort: დანარჩენებს შორის
             // თანმიმდევრობა უცვლელი რჩება — PHP 8-ის sort() სტაბილურია).
