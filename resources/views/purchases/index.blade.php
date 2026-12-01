@@ -225,6 +225,22 @@ table.dataTable.dtr-inline.collapsed>tbody>tr>td.dtr-control::before {
 }
 .pu-table tbody tr:hover td { background: var(--c-surface2); }
 
+/* ── OVERDUE RETURN/EXCHANGE (7+ დღე სტატუსში) ───────────────────── */
+#returns-intransit-table tbody tr.pu-row-overdue td,
+#returns-received-table tbody tr.pu-row-overdue td { background: color-mix(in srgb, var(--c-red) 8%, transparent) !important; }
+.pu-flag-blink {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--c-red);
+  padding: 1px 7px;
+  border-radius: 4px;
+  margin-top: 3px;
+  animation: puFlagBlink 1s ease-in-out infinite;
+}
+@keyframes puFlagBlink { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+
 /* ── RETURNS SECTION HEADER ───────────────────────────────────── */
 .pu-returns-header {
   display: flex; align-items: center; gap: 10px;
@@ -1308,27 +1324,29 @@ $(function() {
             url: "{{ route('purchases.api') }}",
             data: { type: 'returns', returns_filter: 'in_transit' }
         },
-        order: [[10, 'asc']],
+        order: [],
         columns: [
-            { data: 'order_number',    name: 'order_number',    responsivePriority: 2, className: 'pu-td-num' },
+            { data: 'order_number',    name: 'order_number',    orderable: false, responsivePriority: 2, className: 'pu-td-num' },
             { data: 'customer_info',   name: 'customer_info',   orderable: false, responsivePriority: 1, className: 'pu-td-customer' },
             { data: 'show_photo',      name: 'show_photo',      orderable: false, responsivePriority: 5, className: 'pu-td-product', render: puProductCellRender },
             { data: 'product_name',    name: 'product_name',    responsivePriority: 3, orderable: false, className: 'pu-td-hide' },
-            { data: 'product_code',    name: 'product_code',    responsivePriority: 9, className: 'pu-td-hide' },
-            { data: 'product_size',    name: 'product_size',    responsivePriority: 4, className: 'pu-td-hide' },
-            { data: 'quantity',        name: 'quantity',        responsivePriority: 5, className: 'pu-td-hide' },
+            { data: 'product_code',    name: 'product_code',    orderable: false, responsivePriority: 9, className: 'pu-td-hide' },
+            { data: 'product_size',    name: 'product_size',    orderable: false, responsivePriority: 4, className: 'pu-td-hide' },
+            { data: 'quantity',        name: 'quantity',        orderable: false, responsivePriority: 5, className: 'pu-td-hide' },
             { data: 'payment',         name: 'payment',         orderable: false, responsivePriority: 7, visible: isAdmin, className: 'pu-td-hide' },
             { data: 'price_paid',      name: 'price_paid',      orderable: false, responsivePriority: 8, visible: isAdmin, className: 'pu-td-hide' },
             { data: 'status_name',     name: 'status_name',     orderable: false, responsivePriority: 6, className: 'pu-td-status' },
-            { data: 'created_at',      name: 'created_at',      responsivePriority: 9, className: 'pu-td-date' },
+            { data: 'created_at',      name: 'created_at',      orderable: false, responsivePriority: 9, className: 'pu-td-date' },
             { data: 'responsible_select',       name: 'responsible_select',       orderable: false, responsivePriority: 8, visible: isAdmin, className: 'pu-td-hide' },
             { data: 'cancelled_comment_html',   name: 'cancelled_comment_html',   orderable: false, responsivePriority: 8, visible: isAdmin, className: 'pu-td-hide text-center' },
             { data: 'action',          name: 'action',          orderable: false, responsivePriority: 2, className: 'pu-td-action' },
             { data: 'is_return_purchase', visible: false },
             { data: 'group_items_json',   visible: false },
+            { data: 'is_overdue',         visible: false },
         ],
-        createdRow: function(row) {
-            $(row).css('background-color', '#fff8e1');
+        createdRow: function(row, data) {
+            if (data.is_overdue) { $(row).addClass('pu-row-overdue'); }
+            else { $(row).css('background-color', '#fff8e1'); }
         }
     });
 
@@ -1341,25 +1359,29 @@ $(function() {
             url: "{{ route('purchases.api') }}",
             data: { type: 'returns', returns_filter: 'received' }
         },
-        order: [[10, 'desc']],
+        order: [],
         columns: [
-            { data: 'order_number',    name: 'order_number',    responsivePriority: 2, className: 'pu-td-num' },
+            { data: 'order_number',    name: 'order_number',    orderable: false, responsivePriority: 2, className: 'pu-td-num' },
             { data: 'customer_info',   name: 'customer_info',   orderable: false, responsivePriority: 1, className: 'pu-td-customer' },
             { data: 'show_photo',      name: 'show_photo',      orderable: false, responsivePriority: 5, className: 'pu-td-product', render: puProductCellRender },
             { data: 'product_name',    name: 'product_name',    responsivePriority: 3, orderable: false, className: 'pu-td-hide' },
-            { data: 'product_code',    name: 'product_code',    responsivePriority: 9, className: 'pu-td-hide' },
-            { data: 'product_size',    name: 'product_size',    responsivePriority: 4, className: 'pu-td-hide' },
-            { data: 'quantity',        name: 'quantity',        responsivePriority: 5, className: 'pu-td-hide' },
+            { data: 'product_code',    name: 'product_code',    orderable: false, responsivePriority: 9, className: 'pu-td-hide' },
+            { data: 'product_size',    name: 'product_size',    orderable: false, responsivePriority: 4, className: 'pu-td-hide' },
+            { data: 'quantity',        name: 'quantity',        orderable: false, responsivePriority: 5, className: 'pu-td-hide' },
             { data: 'payment',         name: 'payment',         orderable: false, responsivePriority: 7, visible: isAdmin, className: 'pu-td-hide' },
             { data: 'price_paid',      name: 'price_paid',      orderable: false, responsivePriority: 8, visible: isAdmin, className: 'pu-td-hide' },
             { data: 'status_name',     name: 'status_name',     orderable: false, responsivePriority: 6, className: 'pu-td-status' },
-            { data: 'created_at',      name: 'created_at',      responsivePriority: 9, className: 'pu-td-date' },
+            { data: 'created_at',      name: 'created_at',      orderable: false, responsivePriority: 9, className: 'pu-td-date' },
             { data: 'responsible_select',       name: 'responsible_select',       orderable: false, responsivePriority: 8, visible: isAdmin, className: 'pu-td-hide' },
             { data: 'cancelled_comment_html',   name: 'cancelled_comment_html',   orderable: false, responsivePriority: 8, visible: isAdmin, className: 'pu-td-hide text-center' },
             { data: 'action',          name: 'action',          orderable: false, responsivePriority: 2, className: 'pu-td-action' },
             { data: 'is_return_purchase', visible: false },
             { data: 'group_items_json',   visible: false },
-        ]
+            { data: 'is_overdue',         visible: false },
+        ],
+        createdRow: function(row, data) {
+            if (data.is_overdue) { $(row).addClass('pu-row-overdue'); }
+        }
     });
 
     // ── დაბრუნება/გაცვლა: პასუხისმგებელი თანამშრომელი (auto-save on change) ──

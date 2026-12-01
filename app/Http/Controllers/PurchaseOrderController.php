@@ -168,6 +168,110 @@ class PurchaseOrderController extends Controller
             $rows = $rows->sortByDesc('created_at')->values();
         }
 
+        // ─── "აგვიანებული" დაბრუნება/გაცვლა: 7+ დღე სამი sale/change ───
+        // ორდერი კურიერთან (status_id=4) ან დაბრუნებული (status_id=5)
+        // სტატუსშია. გაცვლისას ორიგინალი sale თავადვე "გაცვლილია" (status_id=6)
+        // — ის, რაც ფაქტობრივად კურიერთანაა, არის ამ sale-ზე აღმოცენებული
+        // ახალი 'change' ორდერი (original_sale_id = ორიგინალი sale-ს id).
+        // ეს ჯაჭვი შეიძლება რამდენჯერმე გაგრძელდეს (გაცვლილი კვლავ გაცვლილა),
+        // ამიტომ ვსდევთ 'change' ჯაჭვს ბოლო (არა-6) სტატუსის ორდერამდე.
+        $overdueDaysMap = [];
+        if ($type === 'returns') {
+            $saleIds = $rows->pluck('original_sale_id')->filter()->unique()->values()->all();
+
+            $sales = Product_Order::withoutGlobalScope('active')
+                ->whereIn('id', $saleIds)
+                ->get(['id', 'status_id'])
+                ->keyBy('id');
+
+            // ჯაჭვის ყველა დონის ამოხსნა: 'change' ორდერები, რომელთა
+            // original_sale_id მიუთითებს sale-ზე ან წინა დონის 'change'-ზე.
+            $changeBySourceId = []; // source_id (sale.id ან change.id) => change-ის Product_Order
+            $frontier         = $saleIds;
+            while (!empty($frontier)) {
+                $found = Product_Order::withoutGlobalScope('active')
+                    ->where('order_type', 'change')
+                    ->whereIn('original_sale_id', $frontier)
+                    ->get(['id', 'original_sale_id', 'status_id']);
+
+                if ($found->isEmpty()) {
+                    break;
+                }
+
+                $frontier = [];
+                foreach ($found as $change) {
+                    $changeBySourceId[$change->original_sale_id] = $change;
+                    if ($change->status_id == 6) {
+                        $frontier[] = $change->id; // "გაცვლილი" — შემოწმდეს შემდეგი დონეც
+                    }
+                }
+            }
+
+            $resolveTerminal = function ($saleId) use ($sales, $changeBySourceId) {
+                $currentId  = $saleId;
+                $lastChange = null;
+
+                while (isset($changeBySourceId[$currentId])) {
+                    $change     = $changeBySourceId[$currentId];
+                    $lastChange = $change;
+                    if ($change->status_id != 6) {
+                        return $change;
+                    }
+                    $currentId = $change->id;
+                }
+
+                return $lastChange ?? $sales->get($saleId);
+            };
+
+            $terminalByRowId = [];
+            $terminalIds     = [];
+            foreach ($rows as $row) {
+                if (!$row->original_sale_id) {
+                    continue;
+                }
+                $terminal = $resolveTerminal($row->original_sale_id);
+                if ($terminal) {
+                    $terminalByRowId[$row->id] = $terminal;
+                    $terminalIds[] = $terminal->id;
+                }
+            }
+
+            $latestChangeAt = []; // "{order_id}_{status_id_to}" => Carbon
+            StatusChangeLog::whereIn('order_id', array_unique($terminalIds))
+                ->whereIn('status_id_to', [4, 5])
+                ->orderByDesc('changed_at')
+                ->get(['order_id', 'status_id_to', 'changed_at'])
+                ->each(function ($log) use (&$latestChangeAt) {
+                    $key = $log->order_id . '_' . $log->status_id_to;
+                    if (!isset($latestChangeAt[$key])) {
+                        $latestChangeAt[$key] = $log->changed_at; // პირველი = უახლესი (orderByDesc)
+                    }
+                });
+
+            foreach ($rows as $row) {
+                $terminal = $terminalByRowId[$row->id] ?? null;
+                if (!$terminal || !in_array($terminal->status_id, [4, 5])) {
+                    continue;
+                }
+
+                $changedAt = $latestChangeAt[$terminal->id . '_' . $terminal->status_id] ?? null;
+                if (!$changedAt) {
+                    continue;
+                }
+
+                $days = (int) $changedAt->diffInDays(now());
+                if ($days >= 7) {
+                    $overdueDaysMap[$row->id] = $days;
+                }
+            }
+
+            // აგვიანებულები — ყველაზე ზევით (stable sort: დანარჩენებს შორის
+            // თანმიმდევრობა უცვლელი რჩება — PHP 8-ის sort() სტაბილურია).
+            if (!empty($overdueDaysMap)) {
+                $rows = $rows->sortByDesc(fn($row) => $overdueDaysMap[$row->id] ?? -1)->values();
+            }
+        }
+
         return DataTables::of($rows)
             ->addColumn('order_number', function ($row) {
                 $num   = $row->order_number ?? ('#' . $row->id);
@@ -237,26 +341,32 @@ class PurchaseOrderController extends Controller
                 $cls = $has ? 'btn-warning' : 'btn-outline-secondary';
                 return '<a onclick="openRetCommentModal('.$row->id.', this)" data-comment="'.e($row->cancelled_comment ?? '').'" class="btn btn-xs '.$cls.'" title="კომენტარი"><i class="fa fa-comment"></i></a>';
             })
-            ->addColumn('status_name', function ($row) use ($groupCountMap, $groupItemsMap, $statusFilter) {
+            ->addColumn('status_name', function ($row) use ($groupCountMap, $groupItemsMap, $statusFilter, $overdueDaysMap) {
+                $overdueDays = $overdueDaysMap[$row->id] ?? null;
+                $badge = $overdueDays !== null
+                    ? '<div class="pu-flag-blink"><i class="fa fa-triangle-exclamation"></i> აგვიანდება, ორდერის გაფორმებიდან გავიდა '.$overdueDays.' დღე</div>'
+                    : '';
+
                 $count          = $groupCountMap[$row->id] ?? 1;
                 $uniqueProducts = $count > 1 ? collect($groupItemsMap[$row->id] ?? [])->pluck('product_id')->unique()->count() : 1;
                 if ($count > 1 && $uniqueProducts > 1) {
                     $ids = collect($groupItemsMap[$row->id] ?? [])->pluck('status_id')->unique();
                     if ($ids->count() > 1) {
-                        return '<span class="label label-warning">⚡ შერეული</span>';
+                        return '<span class="label label-warning">⚡ შერეული</span>'.$badge;
                     }
                 }
                 // single-product group in "გზაში": show the in-transit item's status
                 if ($count > 1 && $uniqueProducts === 1 && $statusFilter === '2') {
                     $inTransit = collect($groupItemsMap[$row->id] ?? [])->first(fn($i) => $i['status_id'] == 2);
                     if ($inTransit) {
-                        return '<span class="label label-'.$inTransit['status_color'].'">'.$inTransit['status_name'].'</span>';
+                        return '<span class="label label-'.$inTransit['status_color'].'">'.$inTransit['status_name'].'</span>'.$badge;
                     }
                 }
                 $color = $row->orderStatus?->color ?? 'default';
                 $name  = $row->orderStatus?->name  ?? '-';
-                return '<span class="label label-'.$color.'">'.$name.'</span>';
+                return '<span class="label label-'.$color.'">'.$name.'</span>'.$badge;
             })
+            ->addColumn('is_overdue', fn($row) => isset($overdueDaysMap[$row->id]))
             ->editColumn('created_at', fn($row) => $row->created_at ? $row->created_at->format('d.m.Y H:i') : '-')
             ->addColumn('price_paid', function ($row) use ($groupCountMap, $groupItemsMap) {
                 $count          = $groupCountMap[$row->id] ?? 1;
